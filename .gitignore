@@ -1,0 +1,13 @@
+# Large binaries & runtime packages
+radiance-omni
+radiance-omni-*/
+dl/
+
+# Runtime logs
+logs/
+*.log
+
+# Temporary/backup configs
+config/before-*.yaml
+config/pre330.yaml
+config/nano-test.yaml
