@@ -53,22 +53,6 @@
 
 ---
 
-## 快速使用
-
-服务通过 `systemd` 用户单元（`radiance-qwen4.service`）管理，常用命令封装在 [`scripts/radiance.sh`](scripts/radiance.sh)：
-
-```bash
-./scripts/radiance.sh start    # 启动并等待就绪
-./scripts/radiance.sh stop     # 优雅停止
-./scripts/radiance.sh restart  # 重启服务
-./scripts/radiance.sh status   # 查看服务状态
-./scripts/radiance.sh logs     # 查看最近日志
-./scripts/radiance.sh test     # 发送一条测试请求
-```
-
-> 如需开机未登录时自动启动，可执行 `loginctl enable-linger $USER`。
-
----
 
 ## 客户端接入（OpenCode）
 
