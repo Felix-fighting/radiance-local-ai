@@ -22,12 +22,31 @@
 
 | 模型 ID | 别名 | 量化与投机解码 | 上下文长度 | KV Cache | 显存 / 主机内存池 | 解码速度 |
 |---|---|---|---|---|---|---|
-| `qwen4-35b-a3b` | `claude-sonnet-4-5` | IQ4R-v4 + DFlash2 (depth 7) | 262,144 | `int8` | 12 GiB VRAM / 13 GiB Host（n-gram 盘读） | **~87 tok/s** |
-| `nemochonk-nano` | `nano` | IQ3R-L + Serial-MTP (d=3) | 131,072 | `fp8` | 12 GiB VRAM / 41 GiB Host | **39–45 tok/s** |
+| `qwen4-35b-a3b` | `claude-sonnet-4-5` | IQ4R-v4 + DFlash2 (depth 7) | 262,144 | `int8` | 12 GiB VRAM / 13 GiB Host（n-gram 盘读） | **140–209 tok/s** |
+| `nemochonk-nano` | `nano` | IQ3R-L + Serial-MTP (d=3) | 131,072 | `fp8` | 12 GiB VRAM / 41 GiB Host | **39–50 tok/s** |
 
-### `qwen4-35b-a3b` 实测
-- **冷启动到就绪**：约 5–6 秒
-- **生成速度**：约 **87 tok/s**（183 tokens / 2.55 s，含 1,106 token 冷 Prefill）
+### `qwen4-35b-a3b` 长上下文衰减与大海捞针实测（v3.3.0）
+
+使用 [`scripts/bench.py`](scripts/bench.py) 实测（`reasoning_effort=none`，在上下文中部植入随机验证码并要求召回）：
+
+| 测试场景 | Prompt Tokens（Cache 命中） | 生成 Tokens | TTFT | 解码速度 | 大海捞针召回 |
+|---|---:|---:|---:|---:|:---:|
+| ~6k 冷 Prefill | 6,355 (0) | 116 | 1.94 s | **144.7 tok/s** | PASS |
+| ~22k 冷 Prefill | 22,162 (2,048) | 122 | 5.83 s | **140.3 tok/s** | PASS |
+| ~43k 冷 Prefill | 43,282 (0) | 117 | 12.63 s | **155.2 tok/s** | PASS |
+| ~43k 前缀缓存命中 | 43,424 (43,008) | 78 | **0.17 s** | **209.2 tok/s** | PASS |
+| ~85k 冷 Prefill | 85,659 (0) | 118 | 25.60 s | **154.5 tok/s** | PASS |
+
+> 亮点：在 **85.6k 上下文**下解码速度几乎无衰减（保持 154.5 tok/s），且 43k 上下文命中前缀缓存后 TTFT 从 12.63 s 骤降至 **0.17 s**（提速约 74 倍）。
+
+### `qwen4-35b-a3b` 编程与双轮工具调用实测（`reasoning_effort=high`）
+
+模拟真实 Agent 调试任务（Turn 1 调用 `read_file` 读取有 Bug 的 `TokenBucket` 限流器代码 → Turn 2 定位缺失 `self.last = now` 并给出修复）：
+
+| 轮次 | 任务 | 结果 | TTFT | 生成 Tokens（含思考） | 解码速度 | 总耗时 |
+|---|---|:---:|---:|---:|---:|---:|
+| Turn 1 | `read_file` 工具调用（JSON 参数校验） | **PASS** | 0.46 s | 38 (10) | **146.1 tok/s** | 0.71 s |
+| Turn 2 | 根因分析 + 代码修复 | **PASS** | 0.42 s | 920 (381) | **204.7 tok/s** | 4.92 s |
 
 ### `nemochonk-nano` 实测（50.39 GiB 容器，v3.3.0）
 - **模型加载**：约 **12.6 秒**（磁盘顺序读取 50.46 GiB，6.9 GB/s，耗时 7.9 s）
@@ -39,6 +58,7 @@
 | 常规对话 | 455 (0) | 69 | 0.84 s | **42.7 tok/s** |
 | 12 Tools 冷 Prefill | 6,223 (0) | 884 | 13.15 s | **39.0 tok/s** |
 | 12 Tools 前缀缓存命中 | 7,116 (6,144) | 1,109 | 1.50 s | **40.1 tok/s** |
+| ~34k 长上下文冷 Prefill | 34,035 (0) | 90 | 31.59 s | **49.5 tok/s** |
 
 ---
 
