@@ -1,6 +1,6 @@
 # Radiance Local AI — RX 9070 XT (16 GB) 部署与实测
 
-在单卡 **AMD RX 9070 XT (16 GB)** + **64 GB DDR5（Linux 可用 ~59 GB）** 环境下，使用 **Radiance Omni (Linux ROCm)** 与 **Brilliance Server (Windows HIP)** 通过 `expert_tiered`（显存 + 锁页主机内存分级调度）运行大参数量 MoE / 稠密模型的配置、脚本与实测记录。
+在单卡 **AMD RX 9070 XT (16 GB)** + **64 GB DDR5（Linux 可用 ~59 GB）** 环境下，使用 **Radiance Omni (Linux ROCm)** 与 **Brilliance Server (Windows HIP)** 通过 `expert_tiered`（显存 + 锁页主机内存分级调度）运行 6 款本地大模型（2 款 Qwen4-35B + 3 款 Nano-95B + 1 款 Glimmer-1.5-Coder393）的配置、脚本与全量实测记录。
 
 ---
 
@@ -16,81 +16,86 @@
 
 ---
 
-## 模型与实测性能
+## 6 款模型总览
 
-### 总览
+| 模型名称 | 本机模型 ID / 别名 | 架构与文件体积 | 量化与投机解码 | 实测上下文 | KV Cache | Windows 实测显存 / 锁页内存 | Windows 实测解码均速 |
+|---|---|---|---|---:|---|---|---:|
+| **Qwen4-35B-A3B (IQ4R)** | `qwen4-35b-a3b` (`claude-sonnet-4-5`) | MoE (39.35 GiB) | Unbound v1.4 IQ4R-v4 + DFlash2 | 32K（日常 256K） | `int8` | 11.44 GiB / 33.81 GiB RAM | **240.1 tok/s**（峰 579.0） |
+| **Qwen4-35B-A3B Flux (IQ6R)** | `flux-35b-a3b` | MoE (47.46 GiB) | IQ6R-v4 + DFlash2（n-gram 盘读） | 32K | `int8` | 10.94 GiB / 19.73 GiB RAM | **134.7 tok/s***（有效 8 题） |
+| **Nano-95B (IQ3R-L, 50.5G)** | `nemochonk-nano-iq3r-l` | 72L MoE (50.48 GiB) | IQ3R-L + MTP (d=2) | 32K | `fp8` | 11.45 GiB / 37.20 GiB RAM | **59.7 tok/s**（峰 160.7） |
+| **Nano-95B (IQ3R-XS, 41.1G)** | `nemochonk-nano-iq3r` | 72L MoE (41.10 GiB) | IQ3R-XS + MTP (d=2) | 32K | `fp8` | 10.95 GiB / 30.70 GiB RAM | **75.1 tok/s**（峰 180.1） |
+| **Nano-95B (BreadChonk v5 37G)** | `breadchonk-v5-37g` | 72L MoE (37.13 GiB) | `w8a8_fwht128` Downboost + MTP (d=2) | 32K | `fp8` | 10.95 GiB / 29.20 GiB RAM | **88.9 tok/s**（峰 185.7） |
+| **Glimmer-1.5-Coder393 (17.9G)** | `glimmer-1.5-coder393` | 52L Dense (16.67 GiB) | `IQ4R-S-v4-calib-i8head`（无投机） | 32K | `int8` | 11.31 GiB / **10.16 GiB RAM** | **42.5 tok/s**（峰 75.1） |
 
-| 模型名称 | 本机模型 ID / 别名 | 运行环境 | 量化与投机解码 | 上下文长度 | KV Cache | 显存 / 主机内存池 | 解码均速 |
-|---|---|---|---|---|---|---|---|
-| **Qwen4-35B-A3B** | `qwen4-35b-a3b` (`claude-sonnet-4-5`) | Linux / Omni v3.3.0 | IQ4R-v4 + DFlash2 (d=7) | 262,144 | `int8` | 12 GiB VRAM / 13 GiB Host（n-gram 盘读） | **140–209 tok/s** |
-| **Nano-95B (IQ3R-L, 50.5G)** | `nemochonk-nano` (`nano`) | Linux / Omni v3.3.0 | IQ3R-L + Serial-MTP (d=3) | 131,072 | `fp8` | 12 GiB VRAM / 41 GiB Host | **39–50 tok/s** |
-| **Nano-95B (IQ3R-L, 50.5G)** | `nemochonk-nano-iq3r-l` | Win11 / Brilliance 12.31 | IQ3R-L + MTP (d=2) | 32,768 | `fp8` | 11.45 GiB VRAM / 34.72 GiB Host（全内存） | **59.7 tok/s**（峰 160.7） |
-| **Nano-95B (IQ3R-XS, 41.1G)** | `nemochonk-nano-iq3r` | Win11 / Brilliance 12.31 | IQ3R-XS + MTP (d=2) | 32,768 | `fp8` | 10.95 GiB VRAM / 26.26 GiB Host（全内存） | **75.1 tok/s**（峰 180.1） |
-| **Nano-95B (BreadChonk v5 37G)** | `breadchonk-v5-37g` | Win11 / Brilliance 12.31 | `w8a8_fwht128` Downboost + MTP (d=2) | 32,768 | `fp8` | 10.95 GiB VRAM / 22.39 GiB Host（全内存） | **88.9 tok/s**（峰 185.7） |
-| **Glimmer-1.5-Coder393** | `glimmer-1.5-coder393` | Win11 / Brilliance 12.31 | `IQ4R-S-v4-calib-i8head`（52L Dense） | 32,768 | `int8` | 11.31 GiB VRAM / 2.50 GiB Host（词表） | **43.5 tok/s**（峰 74.4） |
-
----
-
-### Nano-95B 三款量化版本同台对比：IQ3R-L (50.5G) vs IQ3R-XS (41.1G) vs BreadChonk v5 (37G)（2027-01-02 实测）
-
-> **核心问题**：将 **Nano-95B**（72 层 MoE + MTP）从 **50.5 GiB (IQ3R-L)** → **41.1 GiB (IQ3R-XS)** → **37.1 GiB (BreadChonk v5 37G Downboost)** 压缩后，**速度提升多少？智能程度有没有下降？**
->
-> **测试口径**：Windows 11 + Brilliance `2026.12.31`（HIP 7.17），三款模型独立干净冷启并依次卸载，全内存无磁盘回退（`weights-disk-tier: false`）、纯文本（`mm-max-patches: 0`）、`32K` FP8 KV、MTP=2、`reasoning-effort: low`（思考上限 128 tok）、`temperature=0.1`，统一跑 10 项评测（含 T1/T7 共 22 组自动单元测试与 T2/T10 严格格式自动校验）。
-
-#### 1. 速度与资源对比（分开统计首字延迟 / 解码均速 / 端到端速度 / 峰值）
-
-| 性能指标 | Nano-95B (IQ3R-L, 50.5G) | Nano-95B (IQ3R-XS, 41.1G) | Nano-95B (BreadChonk v5 37G) | 37G 相对 IQ3R-L / XS 变化 |
-|---|---:|---:|---:|---|
-| 模型文件体积 | 50.48 GiB | 41.10 GiB | **37.13 GiB** | **-26.4%** / -9.7% |
-| 冷加载耗时 (`load_seconds`) | 15.89 s | **13.47 s** | 13.95 s | 快 12.2% / 持平 |
-| 实测 VRAM / Host 权重池 | 11.45 / 34.72 GiB | 10.95 / 26.26 GiB | **10.95 / 22.39 GiB** | 主机权重直省 **12.33 GiB** |
-| 进程锁页内存 (Pinned RAM) | 37.20 GiB（余 9.38 GiB） | 30.70 GiB（余 14.76 GiB） | **29.20 GiB（余 16.25 GiB）** | **省 8.00 GiB** / 省 1.50 GiB |
-| 短题首字延迟 (TTFT 均, 9 题) | 1.27 s（正文 3.92 s） | 1.00 s（正文 3.20 s） | **0.81 s（正文 2.56 s）** | **快 36.2%** / 快 19.0% |
-| ~7.6K 长上下文 TTFT / Prefill | 24.08 s / 317.2 tok/s | 18.27 s / 418.4 tok/s | **13.38 s / 571.7 tok/s** | **Prefill +80.2%** / **+36.6%** |
-| **解码均速 (Decode, 10 题均)** | 59.74 tok/s（引擎 59.33） | 75.12 tok/s（引擎 74.49） | **88.87 tok/s（引擎 87.95）** | **+48.8%** / **+18.3%** |
-| **端到端速度 (E2E, 短 9 题 / 全 10 题)** | 53.73 / 49.31 tok/s | 67.41 / 61.97 tok/s | **78.85 / 72.51 tok/s** | **+46.8%** / **+17.0%** |
-| **峰值解码速度 (Peak, 最高 / 10 题均)** | 160.7 / 107.1 tok/s | 180.1 / 132.0 tok/s | **185.7 / 145.5 tok/s** | **均峰 +35.8%** / **+10.2%** |
-
-> 注：当桌面空闲显存更高时（如 12.78 GiB 空闲、`gpu-headroom-mib: 2560`），`Nano-95B (BreadChonk v5 37G)` 在 6 题短测中可进一步跑到 **97.0 tok/s**（单题最高 109.5 tok/s）。
-
-#### 2. 智能程度 10 项同台横评（检验激进量化是否降智）
-
-| 测试项 | Nano-95B (IQ3R-L, 50.5G) | Nano-95B (IQ3R-XS, 41.1G) | Nano-95B (BreadChonk v5 37G) | 智能度结论 |
-|---|---|---|---|---|
-| **T1 Python RFC4180 状态机**（禁 `csv` 库，10 项单测） | **10/10 PASS**（71.1 tok/s） | **10/10 PASS**（92.9 tok/s） | **10/10 PASS**（104.8 tok/s） | **无下降** |
-| **T2 Agent 规划 + 严格 JSON**（禁围栏，自动 Schema 校验） | **PASS**（62.1 tok/s） | **PASS**（73.2 tok/s） | **PASS**（98.2 tok/s） | **无下降** |
-| **T3 代码审查**（PowerShell 5.1 + `openpyxl` `.xlsm`） | 3/4 核心隐患（漏 PS 5.1 `&&`，代码含 3 处 f-string 引号小笔误） | **4/4 核心隐患全抓**（但修复过度复杂且含字面 `\n` 笔误） | **4/4 核心隐患全抓 + 零语法错误完整输出**（含 PS 5.1 `&&` 与原子替换） | **无下降（37G 本题最干净）** |
-| **T4 KV Cache 显存计算 + 逻辑推理** | **PASS**（`4 GiB`, `9.75 GiB`, 乙真） | **PASS** | **PASS** | **无下降** |
-| **T5 OQC 专业中英双向技术翻译** | **PASS**（术语地道，含邮件头尾） | **PASS**（术语地道，含邮件头尾） | **PASS**（术语地道，正文精炼） | **无下降** |
-| **T6 ~7.6K 长日志 3 点提取** | **3/3 PASS**（24.1s TTFT） | **3/3 PASS**（18.3s TTFT） | **3/3 PASS**（13.4s TTFT） | **无下降（快 80%）** |
-| **T7 高难区间优先级合并算法**（12 组自动单测） | **12/12 PASS**（54.8 tok/s） | **12/12 PASS**（68.5 tok/s） | **12/12 PASS**（79.7 tok/s） | **无下降** |
-| **T8 隐蔽 Bug 挖掘**（时钟/默认参数/遍历删键/并发） | **6/6 全抓**（含多线程竞态与 `threading.Lock`） | **6/6 全抓**（含多线程竞态与 `threading.Lock`） | **5/6（轻微下降）**：抓全 4 个核心单线程 Bug，**漏掉多线程并发竞态/加锁**，且“向前/向后跳变”措辞有 1 处小瑕疵 | **轻微下降（并发视角略弱）** |
-| **T9 贝叶斯检测 + 6 步状态位运算追踪** | **PASS**（`95/291 ≈ 32.65%`, `x6=1, 30, y=2`） | **PASS** | **PASS** | **无下降** |
-| **T10 矛盾排期识别 + 4 行 ≤ 45 字约束** | **PASS（最精准）**：精确算出周三 12:00 组装完、OQC 至 18:00、**无打包余量** | **基本 PASS**：算准 12:00/18:00 并判出矛盾，但称“缺口 6 小时”略夸大 | **算错（轻微下降）**：格式全对，但把 `12:00+6h` 误算成“周三 16:00 完成，余 2 小时”，漏判矛盾 | **轻微下降（细粒度时间推理掉点）** |
-
-> **Nano-95B 选型总结**：
-> - **速度**：**BreadChonk v5 37G 全面大幅领先**——相比 IQ3R-L 解码提速 **+48.8%**、长文本预填充提速 **+80.2%**、少锁 **8 GiB RAM**；相比 IQ3R-XS 解码也快 **+18.3%**、预填充快 **+36.6%**。
-> - **智能程度**：在 **8/10 项常规及高难编码/数学/翻译/长上下文任务上几乎无损**（T1 10/10、T7 12/12、T9 贝叶斯+位运算全对）；仅在极细颗粒度的**排期算术矛盾推演（T10）**和**多线程并发防御审查（T8）**上相比 IQ3R-L / XS 出现约 5–10% 的轻微退化。
-> - **建议**：日常高频使用、内存余量紧张时优先选 **Nano-95B (BreadChonk v5 37G)**；复杂严谨推理/深度并发审查优先用 **Nano-95B (IQ3R-L)**，纯代码审查与长代码分析可切 **Glimmer-1.5-Coder393**。
+> \* `Qwen4-35B-A3B Flux (IQ6R)` 10 题含异常总均速为 160.7 tok/s（峰 494.2 tok/s），但其中 T4/T8 在低温下陷入思考复读触发了 DFlash2 虚高，剔除异常后有效 8 题均速为 **134.7 tok/s**（有效峰 278.6 tok/s）。
 
 ---
 
-### 2027-01-01 补充对照：`Glimmer-1.5-Coder393`（52L Dense, 17.9G, `effort=low`）
+## 6 款模型 10 项全量同口径横评（2027-01-02 · Windows 11 / Brilliance 2026.12.31）
 
-在同款 Windows 11 / Brilliance `2026.12.31` 环境下，与 Nano-95B 形成明显架构互补（全显存稠密模型，仅锁 10.16 GiB RAM）：
+> **测试口径**：6 款模型各自独立干净冷启并依次卸载，统一单并发、`32K` 上下文、纯文本（`mm-max-patches: 0`）、无专家权重掉盘（`weights-disk-tier: false`；`Flux IQ6R` 因主机锁页余量限制将 19.07 GiB PLE n-gram 设为 `disk`，专家权重仍 100% 驻留 VRAM+RAM）、`reasoning_effort=low`（Nano-95B 思考上限 128 tok）、`temperature=0.1`，统一执行 **T1–T10 共 10 项评测**（含 T1/T7 共 22 组自动化单元测试及 T2/T10 严格格式自动校验）。
 
-| 指标 | 实测表现 | 适用场景对比 |
-|---|---|---|
-| 冷加载 / 资源 | **8.54 s**（首次冷盘 14.83 s），11.31 GiB VRAM + 2.50 GiB 词表池 | 内存压力远低于 95B MoE |
-| 短 Prompt TTFT / 解码 / 峰值 | **0.27 s**（正文 5.86 s）/ **43.50 tok/s** / **74.36 tok/s** | 解码约为 Nano-95B 37G 的一半 |
-| ~7.7K 长上下文 TTFT / Prefill | **3.31 s** / **2,410.3 tok/s** | **Prefill 比 Nano-95B 37G 快 4.2 倍** |
-| T1–T6 能力实测 | **6/6 全优**（T1 10/10、T2 严格 JSON、T3 6/6 排错含备份+原子替换、T4/T5/T6 全对） | 本地 OpenCode 编程与长代码审查主力 |
+### 1. 速度与资源全景对比（分开统计首字延迟 / 解码均速 / 端到端速度 / 峰值）
 
-> **Windows 部署避坑记录**：
-> 1. **Nano-95B 桌面显存占用 OOM**：在 16 GB 显卡上若浏览器/桌面图形进程占用 2–3 GiB 显存，全局 `gpu-headroom-mib: 768` 会导致调度器按独占卡超额分配（如 `13.90 GiB`）引发反复 OOM。建议将 `gpu-headroom-mib` 设为 `2560–3072`（或把浏览器/非推理软件图形首选项切至核显），同时确保加载 **IQ3R-L** 前系统可用物理内存 ≥ 45 GiB（锁页约 37.2 GiB）。
-> 2. **`glimmer-1.5-coder393` 默认思考档位**：其模板在未传 `reasoning_effort` 时默认走 `xhigh`（且 `none`/`minimal` 会映射为 `low`，不能关闭思考），极易耗尽常规 `max_tokens`。建议服务端显式配置 `reasoning-effort: low`，复杂重构由客户端按需调高。
+| 性能指标 | Qwen4-35B (IQ4R) | Qwen4-35B Flux (IQ6R) | Nano-95B (IQ3R-L) | Nano-95B (IQ3R-XS) | Nano-95B (BreadChonk 37G) | Glimmer-1.5-Coder393 |
+|---|---:|---:|---:|---:|---:|---:|
+| 冷加载耗时 (`load_seconds`) | 17.52 s | 10.81 s | 15.89 s | 13.47 s | 13.95 s | **8.62 s** |
+| 实测 VRAM / Host 权重池 | 11.44 / 8.83 GiB (+19.1G map) | 10.94 / 16.41 GiB (+19.1G disk) | 11.45 / 34.72 GiB | 10.95 / 26.26 GiB | 10.95 / 22.39 GiB | **11.31 / 2.50 GiB** |
+| 进程锁页内存 (Pinned RAM) | 33.81 GiB | 19.73 GiB | 37.20 GiB | 30.70 GiB | 29.20 GiB | **10.16 GiB** |
+| 短题首字延迟 (TTFT 均, 9 题) | **0.22 s** | 0.43 s | 1.27 s | 1.00 s | 0.81 s | 0.27 s |
+| 短题正文首字延迟 (Body TTFT) | **2.16 s** | 4.92 s（有效 7 题） | 3.92 s | 3.20 s | 2.56 s | 7.04 s |
+| 长日志 (~7.6K–9.9K) TTFT / Prefill | **1.06 s / 9,349 tok/s** | 2.97 s / 3,328 tok/s | 24.08 s / 317 tok/s | 18.27 s / 418 tok/s | 13.38 s / 572 tok/s | 3.35 s / 2,378 tok/s |
+| **解码均速 (Decode, 10 题均)** | **240.1 tok/s** (srv 239.4) | 134.7* / 160.7 tok/s | 59.7 tok/s (srv 59.3) | 75.1 tok/s (srv 74.5) | 88.9 tok/s (srv 88.0) | 42.5 tok/s (srv 42.3) |
+| **端到端速度 (E2E, 短 9 / 全 10)** | **230.8 / 220.4 tok/s** | 158.2 / 150.0* tok/s | 53.7 / 49.3 tok/s | 67.4 / 62.0 tok/s | 78.9 / 72.5 tok/s | 41.7 / 40.5 tok/s |
+| **峰值解码速度 (Peak, 最高 / 均峰)** | **579.0 / 417.8 tok/s** | 278.6* / 494.2 tok/s | 160.7 / 107.1 tok/s | 180.1 / 132.0 tok/s | 185.7 / 145.5 tok/s | 75.1 / 67.7 tok/s |
+
+### 2. 智能程度 10 项全量横评
+
+| 测试项 | Qwen4-35B (IQ4R) | Qwen4-35B Flux (IQ6R) | Nano-95B (IQ3R-L) | Nano-95B (IQ3R-XS) | Nano-95B (BreadChonk 37G) | Glimmer-1.5-Coder393 |
+|---|---|---|---|---|---|---|
+| **T1 Python RFC4180 状态机**（禁 `csv`，10 单测） | 9/10（开头空行未先跳过） | **10/10 PASS** | **10/10 PASS** | **10/10 PASS** | **10/10 PASS** | **10/10 PASS** |
+| **T2 Agent 规划 + 严格 JSON**（禁围栏，自动校验） | **PASS** | **PASS** | **PASS** | **PASS** | **PASS** | **PASS** |
+| **T3 代码审查**（PS 5.1 + `openpyxl` `.xlsm`） | **极优（8 项全抓**，含跳过 `~$*` 与原子写） | 一般（3/4，漏无备份原地覆写） | 较优（3/4，漏 PS 5.1 `&&` + f-string 小笔误） | 较优（4/4 全抓，但方案过度复杂） | **优（4/4 全抓**，零笔误+原子写） | **极优（6 项全抓**，备份+原子写） |
+| **T4 KV Cache 显存计算 + 逻辑推理** | **PASS** | **FAIL（思考复读打满 3072，0 字）** | **PASS** | **PASS** | **PASS** | **PASS** |
+| **T5 OQC 专业中英双向技术翻译** | **PASS** | **PASS** | **PASS** | **PASS** | **PASS** | **PASS** |
+| **T6 ~7.6K–9.9K 长日志 3 点提取** | **3/3 PASS**（附精确时间戳） | **3/3 PASS** | **3/3 PASS** | **3/3 PASS** | **3/3 PASS** | **3/3 PASS** |
+| **T7 高难区间优先级合并算法**（12 单测） | **12/12 PASS** | **5/12 FAIL**（仅思考 1 tok） | **12/12 PASS** | **12/12 PASS** | **12/12 PASS** | **12/12 PASS** |
+| **T8 隐蔽 Bug 挖掘**（时钟/默认参数/遍历删键/并发） | **6/6 极优**（含 `RLock` + `exp=None`） | **FAIL（枚举至第 95 条，0 字）** | **6/6 优**（含 `Lock`） | **6/6 优**（含 `Lock`） | 5/6（**漏多线程并发锁**） | **6/6 极优**（含 `Lock`，零截断） |
+| **T9 贝叶斯检测 + 6 步状态位运算追踪** | **PASS** | **PASS** | **PASS** | **PASS** | **PASS** | **PASS** |
+| **T10 矛盾排期识别 + 4 行 ≤45 字约束** | **优**（算准 24+6=30h 零缓冲） | **优**（算准 24+6=30h 零缓冲） | **全场最准**（精确指出无打包余量） | 良（算准 12/18 点，缺口表述略夸大） | **算错**（误算 16:00 完，漏判矛盾） | **优**（算准 24+6=30h 缺口 0h） |
+| **自动单测总分 (T1 + T7)** | **21/22** | 15/22 | **22/22** | **22/22** | **22/22** | **22/22** |
+| **10 题完整输出率 (`finish=stop`)** | 9/10（T3 写极详尽触 3072） | 8/10（T4/T8 复读 0 字） | 8/10（T3/T8 触 1536） | 8/10（T3/T8 触 1536） | **10/10** | **10/10** |
 
 ---
+
+### 3. 专题分析与选型结论
+
+#### A. Nano-95B 三款量化对比：压缩到 37G 后，速度和智能程度有没有下降？
+- **速度：全面大幅上升（未降反升）**
+  - **BreadChonk v5 37G** 相比 **IQ3R-L (50.5G)**：解码均速 **+48.8%**（59.7 → **88.9 tok/s**）、~7.6K 预填充 **+80.2%**（317 → **572 tok/s**）、锁页内存直省 **8.0 GiB**（37.2 → 29.2 GiB）。
+  - 相比 **IQ3R-XS (41.1G)**：解码均速 **+18.3%**（75.1 → **88.9 tok/s**）、~7.6K 预填充 **+36.6%**，再省 **1.5 GiB** 内存。
+  - *(注：当桌面空闲显存充裕、采用 `gpu-headroom-mib: 2560` 时，BreadChonk v5 37G 短题均速可进一步达到 **97.0 tok/s**。)*
+- **智能程度：主体能力基本无损（8/10 题与 L/XS 打平），边缘细粒度推理与并发深度轻微下降（约 5–10%）**
+  - 编程算法（T1 10/10、T7 12/12）、Agent JSON（T2）、T3 排错、T4/T9 数学逻辑、OQC 翻译（T5）与 7.6K 长日志（T6）均未见下降；
+  - 仅在 **T10 日程排期算术**（把 12:00+6h 误算成 16:00 漏判矛盾，而 IQ3R-L 精确指出“无打包余量”）与 **T8 并发审查**（漏掉 `threading.Lock`，L/XS 均主动补全）出现轻微掉点。
+
+#### B. Qwen4-35B 两款量化对比：IQ4R (Unbound v1.4) vs IQ6R (Flux)
+- **`Qwen4-35B-A3B (IQ4R)` 完胜 `Flux (IQ6R)`**：在本次实测中，Unbound v1.4 IQ4R 不仅解码速度领先 **+78%**（240.1 vs 134.7 有效 tok/s）、长文本 Prefill 领先 **+181%**（9,349 vs 3,328 tok/s），而且推理稳定性远胜 Flux——Flux 在低温 `temperature=0.1` 下 T4/T8 直接陷入思考复读/无限枚举死循环，T7 也仅过 5/12。
+- 如日常使用 `Flux (IQ6R)`，**切勿使用过低温度（如 0.0–0.2）**，建议保持较高采样温度与适度重复惩罚，并在关键逻辑任务中核对输出。
+
+#### C. 6 款模型最终场景推荐
+- **日常综合主力 / OpenCode 默认首选**：**`Qwen4-35B-A3B (IQ4R)`** —— 240 tok/s 断层速度 + 9,349 tok/s 极速长文本预填充 + 支持 256K 与视觉，综合代码/排错/翻译/推理极稳。
+- **硬核代码审查 / 最小内存占用首选**：**`Glimmer-1.5-Coder393`** —— 10 题零失误、自动单测 22/22 满分、T3/T8 排错深度全场顶尖，且仅锁 **10.16 GiB RAM**（开多软件或跑 ComfyUI 时最友好），缺点是解码仅 42.5 tok/s。
+- **95B 大参数量日常首选**：**`Nano-95B (BreadChonk v5 37G)`** —— 用极轻微的边缘掉点换取比 IQ3R-L 快近一半的速度与 8 GiB 内存减负；需要极严谨排期/复杂并发推理时再切 **`Nano-95B (IQ3R-L)`** 或 **`IQ3R-XS`**。
+
+> **Windows 部署避坑汇总**：
+> 1. **桌面显存占用导致 OOM**：当浏览器/桌面图形进程占用 2–3 GiB 显存时，全局 `gpu-headroom-mib: 768` 会使调度器按独占卡超额分配引发反复 OOM。建议按当前桌面显存将 `gpu-headroom-mib` 调至 `2560–3072`（或把浏览器/串流等非推理软件图形首选项切至核显）。
+> 2. **64 GB 内存加载大模型检查**：加载 `Nano-95B (IQ3R-L)` 需锁页约 **37.2 GiB**（建议系统可用 RAM ≥ 45 GiB）；加载 `Flux (IQ6R)` 若主机可用锁页不足 35 GiB，将 `ngram-placement` 设为 `disk` 即可将锁页降至 **19.7 GiB**。
+> 3. **`Glimmer-1.5-Coder393` 默认思考档位**：其模板缺省为 `xhigh` 且不支持关闭思考，建议服务端配置 `reasoning-effort: low`，复杂任务再由客户端按需上调。
+
+---
+
+## 历史记录：Linux 原生 ROCm 环境实测（Radiance Omni v3.3.0）
 
 ### `qwen4-35b-a3b` 长上下文衰减与大海捞针实测（Linux / Omni v3.3.0）
 
@@ -113,7 +118,7 @@
 | 模型 | Turn 1 工具调用 | Turn 1 速度 / 耗时 | Turn 2 速度 / 耗时 |
 |---|:---:|---|---|
 | `qwen4-35b-a3b` | **PASS** | **146.1 tok/s** / 0.71 s (TTFT 0.46 s) | **204.7 tok/s** / 4.92 s（920 tok，含 381 思考，完整修复 PASS） |
-| `nemochonk-nano` (IQ3R-L) | **PASS** | **53.2 tok/s** / 2.30 s (TTFT 0.57 s) | **49.2 tok/s** / 5.15 s（216 tok） |
+| `Nano-95B (IQ3R-L)` (`nemochonk-nano`) | **PASS** | **53.2 tok/s** / 2.30 s (TTFT 0.57 s) | **49.2 tok/s** / 5.15 s（216 tok） |
 
 ### `Nano-95B (IQ3R-L)` 长上下文衰减实测（50.39 GiB 容器，Linux / Omni v3.3.0）
 - **模型加载**：约 **12.6 秒**（磁盘顺序读取 50.46 GiB，6.9 GB/s，耗时 7.9 s）
@@ -135,9 +140,9 @@
 
 16 GB 显存无法完整放下 35B–95B 级模型权重，核心思路是利用 Radiance 的 `expert_tiered` 分级调度（完整配置见 [`config/radiance.yaml`](config/radiance.yaml)）：
 
-- **显存预算**：Linux 侧全局 `gpu-memory-mib: 12288`，Windows 侧按桌面图形显存占用预留足够 `gpu-headroom-mib`（实测三款 Nano-95B 建议 `2560–3072 MiB`）。
-- **主机内存池**：路由专家分层驻留在锁页主机内存（`qwen4-35b-a3b` 13 GiB / `Nano-95B IQ3R-L` 34–41 GiB / `Nano-95B IQ3R-XS` 27 GiB / `Nano-95B BreadChonk 37G` 25 GiB）。
-- **磁盘直读与视觉塔**：`qwen4-35b-a3b` 的 19 GiB PLE n-gram 表采用 `ngram-placement: disk` 直接按需读取，视觉塔放主机内存（`vision-tower-placement: ram`）。
+- **显存预算**：Linux 侧全局 `gpu-memory-mib: 12288`，Windows 侧按桌面图形显存占用预留足够 `gpu-headroom-mib`（实测建议 `2560–3072 MiB`）。
+- **主机内存池**：路由专家分层驻留在锁页主机内存（`Qwen4-35B IQ4R` 12 GiB / `Flux IQ6R` 16–17 GiB / `Nano-95B IQ3R-L` 34–41 GiB / `Nano-95B IQ3R-XS` 27 GiB / `Nano-95B BreadChonk 37G` 25 GiB）。
+- **磁盘直读与视觉塔**：19 GiB PLE n-gram 表在内存紧张时（如 `Flux IQ6R` 或 Linux 侧）采用 `ngram-placement: disk` 按需读取，视觉塔放主机内存（`vision-tower-placement: ram`）。
 - **前缀缓存与投机解码**：按模型特性开启前缀缓存与 DFlash2 / MTP 投机解码。
 
 ---
